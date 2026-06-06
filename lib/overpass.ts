@@ -22,6 +22,13 @@ interface OverpassResponse {
   elements: OverpassElement[];
 }
 
+function escapeOverpassString(value: string): string {
+  return value
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+}
+
 function buildTagFilter(osmTags: Record<string, string | string[]>): string {
   const filters: string[] = [];
   
@@ -52,7 +59,7 @@ export function buildOverpassQuery(
   
   let operatorFilter = '';
   if (operator) {
-    operatorFilter = `["operator"~"${operator}",i]`;
+    operatorFilter = `["operator"~"${escapeOverpassString(operator)}",i]`;
   }
 
   let locationFilter = '';
@@ -97,12 +104,14 @@ export function buildMultiTypeQuery(
     locationFilter = `(${bboxStr})`;
   }
   
+  const safeOperator = escapeOverpassString(operator);
+
   const query = `
 [out:json][timeout:25][maxsize:50000000];
 (
-  node["operator"~"${operator}",i]${locationFilter};
-  way["operator"~"${operator}",i]${locationFilter};
-  relation["operator"~"${operator}",i]${locationFilter};
+  node["operator"~"${safeOperator}",i]${locationFilter};
+  way["operator"~"${safeOperator}",i]${locationFilter};
+  relation["operator"~"${safeOperator}",i]${locationFilter};
 );
 out center;
 `.trim();
