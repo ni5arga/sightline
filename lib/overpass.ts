@@ -1,4 +1,5 @@
-import { Asset, ASSET_TYPE_MAP } from './types';
+import { Asset } from './types';
+import { ASSET_TYPE_MAP } from './asset-types';
 
 const OVERPASS_APIS = [
   'https://overpass-api.de/api/interpreter',

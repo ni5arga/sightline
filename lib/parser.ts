@@ -1,4 +1,5 @@
-import { ParsedQuery, ASSET_TYPE_MAP, OPERATOR_ALIASES } from './types';
+import { ParsedQuery } from './types';
+import { ASSET_TYPE_MAP, OPERATOR_ALIASES } from './asset-types';
 
 const STRUCTURED_PATTERN = /^(?:type:|operator:|region:|country:|near:|radius:)/i;
 
