@@ -21,6 +21,25 @@ export default function Filters({
   onRadiusSearch,
 }: FiltersProps) {
   const [editRadius, setEditRadius] = useState<number | null>(null);
+  const [now] = useState(Date.now);
+
+  const editAges = useMemo(() => {
+    const buckets = [
+      { label: "Under 1 year", max: 1, count: 0 },
+      { label: "1 to 3 years", max: 3, count: 0 },
+      { label: "3 to 5 years", max: 5, count: 0 },
+      { label: "Over 5 years", max: Infinity, count: 0 },
+    ];
+    let dated = 0;
+    for (const asset of searchResult?.results ?? []) {
+      if (!asset.edited) continue;
+      const years = (now - new Date(asset.edited).getTime()) / 31_557_600_000;
+      if (!Number.isFinite(years)) continue;
+      dated++;
+      buckets.find((b) => years < b.max)!.count++;
+    }
+    return { buckets, dated };
+  }, [searchResult, now]);
 
   const sortedOperators = useMemo(() => {
     if (!searchResult?.stats.operators) return [];
@@ -116,6 +135,22 @@ export default function Filters({
         </div>
       )}
 
+      {editAges.dated > 0 && (
+        <div className="filters-section">
+          <div className="filters-header">
+            <span className="filters-title">Last Edited</span>
+          </div>
+          <div className="filters-list">
+            {editAges.buckets.map((b) => (
+              <div key={b.label} className="filter-item filter-item-static">
+                <span className="filter-name">{b.label}</span>
+                <span className="filter-count">{b.count.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {searchResult.query && (
         <div className="filters-section">
           <div className="filters-header">
@@ -140,6 +175,15 @@ export default function Filters({
               <div className="query-param">
                 <span className="param-key">region</span>
                 <span className="param-value">{searchResult.query.region}</span>
+              </div>
+            )}
+            {searchResult.query.bbox && (
+              <div className="query-param">
+                <span className="param-key">bbox</span>
+                <span className="param-value">
+                  {searchResult.query.bbox[0].toFixed(3)}, {searchResult.query.bbox[2].toFixed(3)} to{" "}
+                  {searchResult.query.bbox[1].toFixed(3)}, {searchResult.query.bbox[3].toFixed(3)}
+                </span>
               </div>
             )}
             {searchResult.query.near && (

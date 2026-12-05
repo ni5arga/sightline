@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, useCallback, useEffect, Suspense, useRef } from "react";
+import { useState, useCallback, useEffect, Suspense, useRef, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import SearchBar from "@/components/SearchBar";
 import ShareButton from "@/components/ShareButton";
+import ExportButton from "@/components/ExportButton";
+import SaveButton from "@/components/SaveButton";
+import { pushRecent } from "@/lib/storage";
 import Filters from "@/components/Filters";
 import ResultList from "@/components/ResultList";
 import type { SearchResult, SearchError } from "@/lib/types";
@@ -68,6 +71,7 @@ export default function Home() {
 function HomeContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const embed = searchParams.get("embed") === "1";
 
   // Search state
   const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
@@ -111,6 +115,7 @@ function HomeContent() {
       if (updateUrl) {
         const params = new URLSearchParams();
         params.set("q", query);
+        if (embed) params.set("embed", "1");
         router.push(`?${params.toString()}`, { scroll: false });
       }
 
@@ -129,6 +134,7 @@ function HomeContent() {
         } else {
           setSearchResult(data as SearchResult);
           setError(null);
+          if (!embed) pushRecent(query);
         }
       } catch {
         setError("Network error. Please check your connection.");
@@ -137,7 +143,7 @@ function HomeContent() {
         setLoading(false);
       }
     },
-    [router],
+    [router, embed],
   );
 
   // Handle URL query parameter on mount and browser navigation
@@ -182,6 +188,29 @@ function HomeContent() {
     [handleSearch],
   );
 
+  const parsed = searchResult?.query;
+
+  const handleAreaSearch = useCallback(
+    (bbox: [number, number, number, number]) => {
+      if (!parsed) return;
+      const parts: string[] = [];
+      if (parsed.type) parts.push(`type:${parsed.type}`);
+      if (parsed.operator) parts.push(`operator:${parsed.operator.replace(/\s+/g, "_")}`);
+      parts.push(`bbox:${bbox.map((n) => n.toFixed(4)).join(",")}`);
+      handleSearch(parts.join(" "));
+    },
+    [parsed, handleSearch],
+  );
+
+  const canAreaSearch = Boolean(parsed && (parsed.type || parsed.operator));
+
+  const visibleResults = useMemo(() => {
+    let list = searchResult?.results || [];
+    if (filterOperator) list = list.filter((r) => r.operator === filterOperator);
+    if (filterType) list = list.filter((r) => r.type === filterType);
+    return list;
+  }, [searchResult, filterOperator, filterType]);
+
   // Resize handlers for results panel
   const handleResizeStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -217,6 +246,33 @@ function HomeContent() {
     };
   }, []);
 
+  if (embed) {
+    return (
+      <div className="embed-container">
+        <MapView
+          results={searchResult?.results || []}
+          bounds={searchResult?.bounds || null}
+          selectedId={selectedId}
+          onSelect={handleSelect}
+          filterOperator={null}
+          filterType={null}
+          fitToBounds={!parsed?.bbox}
+          onAreaSearch={null}
+        />
+        <a
+          className="embed-badge"
+          href={`/?q=${encodeURIComponent(currentQuery)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Sightline: {currentQuery}
+        </a>
+        {loading && <div className="embed-status">Loading...</div>}
+        {error && <div className="embed-status embed-error">{error}</div>}
+      </div>
+    );
+  }
+
   return (
     <div className="app-container">
       <header className="app-header">
@@ -232,9 +288,15 @@ function HomeContent() {
           />
 
           <div className="header-meta">
+            <SaveButton query={currentQuery} disabled={loading} />
+            <ExportButton
+              results={visibleResults}
+              query={currentQuery}
+              disabled={loading || visibleResults.length === 0}
+            />
             <ShareButton query={currentQuery} disabled={loading} />
             <a
-              href="https://github.com/ni5arga/sightline"
+              href="https://github.com/hridhaan-s/sightline"
               target="_blank"
               rel="noopener noreferrer"
               className="header-link"
@@ -324,6 +386,8 @@ function HomeContent() {
             onSelect={handleSelect}
             filterOperator={filterOperator}
             filterType={filterType}
+            fitToBounds={!parsed?.bbox}
+            onAreaSearch={canAreaSearch ? handleAreaSearch : null}
           />
         </div>
       </main>

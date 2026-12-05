@@ -14,8 +14,10 @@ import "leaflet/dist/leaflet.css";
 import "leaflet.markercluster";
 import "leaflet.markercluster/dist/MarkerCluster.css";
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
+import { HeatLayer } from "leaflet.heat";
 import type { Asset } from "@/lib/types";
 import AssetInfoModal from "./AssetInfoModal";
+import { formatKm, haversine } from "@/lib/format";
 
 interface MapViewProps {
   results: Asset[];
@@ -24,7 +26,11 @@ interface MapViewProps {
   onSelect: (id: string) => void;
   filterOperator: string | null;
   filterType: string | null;
+  fitToBounds?: boolean;
+  onAreaSearch?: ((bbox: [number, number, number, number]) => void) | null;
 }
+
+type MapTool = "box" | "measure" | null;
 
 function escapeHtml(text: string): string {
   const div = document.createElement("div");
@@ -246,8 +252,19 @@ export default function MapView({
   onSelect,
   filterOperator,
   filterType,
+  fitToBounds = true,
+  onAreaSearch = null,
 }: MapViewProps) {
   const [showClusters, setShowClusters] = useState(true);
+  const [showHeat, setShowHeat] = useState(false);
+  const [tool, setTool] = useState<MapTool>(null);
+  const [measurePoints, setMeasurePoints] = useState<[number, number][]>([]);
+  const [showAreaButton, setShowAreaButton] = useState(false);
+  const linesRef = useRef<Map<string, L.Polyline>>(new Map());
+  const linesLayerRef = useRef<L.LayerGroup | null>(null);
+  const heatLayerRef = useRef<L.Layer | null>(null);
+  const measureLayerRef = useRef<L.LayerGroup | null>(null);
+  const userMovedRef = useRef(false);
   const [modalAsset, setModalAsset] = useState<Asset | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const prevShowClustersRef = useRef<boolean>(true);
@@ -399,6 +416,19 @@ export default function MapView({
       }
     };
 
+    linesLayerRef.current = L.layerGroup().addTo(map);
+    measureLayerRef.current = L.layerGroup().addTo(map);
+
+    const markUserMoved = () => {
+      userMovedRef.current = true;
+    };
+    const handleUserMoveEnd = () => {
+      if (userMovedRef.current) setShowAreaButton(true);
+    };
+    map.on("dragstart", markUserMoved);
+    map.getContainer().addEventListener("wheel", markUserMoved, { passive: true });
+    map.on("moveend", handleUserMoveEnd);
+
     map.on("dragstart", handleInteractionStart);
     map.on("zoomstart", handleInteractionStart);
     map.on("dragend", handleMoveEnd);
@@ -431,6 +461,9 @@ export default function MapView({
       map.off("zoomstart", handleInteractionStart);
       map.off("dragend", handleMoveEnd);
       map.off("zoomend", handleMoveEnd);
+      map.off("dragstart", markUserMoved);
+      map.off("moveend", handleUserMoveEnd);
+      map.getContainer().removeEventListener("wheel", markUserMoved);
       tileLayersRef.current.forEach((layer) => {
         layer.off();
         layer.remove();
@@ -472,6 +505,7 @@ export default function MapView({
         <div class="popup-links">
           <button class="popup-more-info-btn" data-asset-id="${escapeHtml(asset.id)}">More Info</button>
           <a class="popup-osm-link" href="https://www.openstreetmap.org/${asset.id}" target="_blank" rel="noopener noreferrer">View on OSM</a>
+          <a class="popup-osm-link" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${asset.lat},${asset.lon}" target="_blank" rel="noopener noreferrer">Street View</a>
         </div>
       </div>
     `;
@@ -500,6 +534,12 @@ export default function MapView({
       } catch {}
     });
     currentMarkers.clear();
+    linesLayerRef.current?.clearLayers();
+    linesRef.current.clear();
+    if (heatLayerRef.current) {
+      map.removeLayer(heatLayerRef.current);
+      heatLayerRef.current = null;
+    }
 
     const validResults = filteredResults.filter((asset) =>
       isValidCoordinate(asset.lat, asset.lon),
@@ -509,7 +549,47 @@ export default function MapView({
       return;
     }
 
-    if (showClusters) {
+    const popupOptions = (): L.PopupOptions => ({
+      maxWidth: window.innerWidth < 768 ? Math.min(window.innerWidth - 60, 280) : 300,
+      minWidth: window.innerWidth < 768 ? Math.min(window.innerWidth - 60, 250) : 200,
+      maxHeight: window.innerWidth < 768 ? Math.floor(window.innerHeight * 0.5) : 400,
+      className: "dark-popup",
+      autoPan: true,
+      autoPanPadding: [30, 80],
+      keepInView: false,
+    });
+
+    const lineAssets = showHeat ? [] : validResults.filter((a) => a.geometry);
+    for (const asset of lineAssets) {
+      const line = L.polyline(asset.geometry!, {
+        color: "#58a6ff",
+        weight: 3,
+        opacity: 0.85,
+      });
+      line.bindPopup(() => createPopupContent(asset), popupOptions());
+      line.on("click", () => {
+        if (!isMapMountedRef.current) return;
+        selectionSourceRef.current = "marker";
+        onSelect(asset.id);
+      });
+      linesLayerRef.current?.addLayer(line);
+      linesRef.current.set(asset.id, line);
+    }
+    const pointResults = showHeat ? validResults : validResults.filter((a) => !a.geometry);
+
+    if (showHeat) {
+      const heat = new HeatLayer(
+        pointResults.map((a) => [a.lat, a.lon, 0.6] as [number, number, number]),
+        {
+          radius: pointResults.length > 5000 ? 12 : 18,
+          blur: 15,
+          minOpacity: 0.3,
+          gradient: { 0.3: "#1f6feb", 0.6: "#58a6ff", 0.8: "#d29922", 1: "#f85149" },
+        },
+      ) as unknown as L.Layer;
+      heat.addTo(map);
+      heatLayerRef.current = heat;
+    } else if (showClusters) {
       const config = getClusterConfig(validResults.length);
       const markerCluster = L.markerClusterGroup({
         chunkedLoading: true,
@@ -542,7 +622,7 @@ export default function MapView({
       });
       markerClusterRef.current = markerCluster;
       const markersToAdd: L.Marker[] = [];
-      for (const asset of validResults) {
+      for (const asset of pointResults) {
         try {
           const marker = L.marker([asset.lat, asset.lon], {
             icon: defaultIcon,
@@ -595,7 +675,7 @@ export default function MapView({
         map.addLayer(markerCluster);
       }
     } else {
-      for (const asset of validResults) {
+      for (const asset of pointResults) {
         try {
           const marker = L.marker([asset.lat, asset.lon], {
             icon: blueDotIcon,
@@ -638,7 +718,7 @@ export default function MapView({
     const isJustTogglingClusters = prevShowClustersRef.current !== showClusters && filteredResults.length === validResults.length;
     prevShowClustersRef.current = showClusters;
 
-    if (bounds && validResults.length > 0 && !isJustTogglingClusters) {
+    if (bounds && validResults.length > 0 && !isJustTogglingClusters && fitToBounds) {
       try {
         const latLngBounds = L.latLngBounds(
           [bounds[0], bounds[2]],
@@ -649,6 +729,10 @@ export default function MapView({
             padding: [50, 50],
             maxZoom: 12,
             animate: validResults.length < CLUSTER_THRESHOLDS.LARGE,
+          });
+          map.once("moveend", () => {
+            userMovedRef.current = false;
+            setShowAreaButton(false);
           });
         }
       } catch {}
@@ -670,7 +754,12 @@ export default function MapView({
         } catch {}
       }
     };
-  }, [filteredResults, bounds, onSelect, createPopupContent, showClusters]);
+  }, [filteredResults, bounds, onSelect, createPopupContent, showClusters, showHeat, fitToBounds]);
+
+  useEffect(() => {
+    setShowAreaButton(false);
+    userMovedRef.current = false;
+  }, [bounds]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -682,6 +771,29 @@ export default function MapView({
 
     if (isNewSelection) {
       hasNavigatedToSelectionRef.current = false;
+    }
+
+    linesRef.current.forEach((line, id) => {
+      line.setStyle(id === selectedId ? { color: "#f0f6fc", weight: 5 } : { color: "#58a6ff", weight: 3 });
+    });
+    if (selectedId && isNewSelection && linesRef.current.has(selectedId)) {
+      const line = linesRef.current.get(selectedId)!;
+      line.bringToFront();
+      if (selectionSourceRef.current === "marker") {
+        selectionSourceRef.current = null;
+      } else {
+        map.fitBounds(line.getBounds(), { padding: [60, 60], maxZoom: 15 });
+        map.once("moveend", () => {
+          if (isMapMountedRef.current) line.openPopup(line.getCenter());
+        });
+      }
+      markersRef.current.forEach((marker) => {
+        try {
+          marker.setIcon(showClusters ? defaultIcon : blueDotIcon);
+        } catch {}
+      });
+      prevSelectedIdRef.current = selectedId;
+      return;
     }
 
     const currentMarkers = markersRef.current;
@@ -791,9 +903,155 @@ export default function MapView({
     prevSelectedIdRef.current = selectedId;
   }, [selectedId, showClusters]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const container = map.getContainer();
+    container.classList.toggle("map-tool-active", tool !== null);
+
+    if (tool === "box") {
+      map.dragging.disable();
+      let start: L.LatLng | null = null;
+      let rect: L.Rectangle | null = null;
+
+      const down = (e: L.LeafletMouseEvent) => {
+        start = e.latlng;
+        rect = L.rectangle(L.latLngBounds(start, start), {
+          color: "#58a6ff",
+          weight: 1.5,
+          dashArray: "4 4",
+          fillOpacity: 0.08,
+        }).addTo(map);
+      };
+      const move = (e: L.LeafletMouseEvent) => {
+        if (start && rect) rect.setBounds(L.latLngBounds(start, e.latlng));
+      };
+      const up = () => {
+        if (!start || !rect) return;
+        const b = rect.getBounds();
+        rect.remove();
+        start = null;
+        rect = null;
+        setTool(null);
+        const sw = b.getSouthWest();
+        const ne = b.getNorthEast();
+        if (Math.abs(ne.lat - sw.lat) < 0.0005 || Math.abs(ne.lng - sw.lng) < 0.0005) return;
+        onAreaSearch?.([sw.lat, sw.lng, ne.lat, ne.lng]);
+      };
+
+      map.on("mousedown", down);
+      map.on("mousemove", move);
+      map.on("mouseup", up);
+      return () => {
+        map.off("mousedown", down);
+        map.off("mousemove", move);
+        map.off("mouseup", up);
+        rect?.remove();
+        map.dragging.enable();
+      };
+    }
+
+    if (tool === "measure") {
+      map.doubleClickZoom.disable();
+      const click = (e: L.LeafletMouseEvent) => {
+        setMeasurePoints((pts) => [...pts, [e.latlng.lat, e.latlng.lng]]);
+      };
+      map.on("click", click);
+      return () => {
+        map.off("click", click);
+        map.doubleClickZoom.enable();
+      };
+    }
+  }, [tool, onAreaSearch]);
+
+  useEffect(() => {
+    const layer = measureLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (measurePoints.length === 0) return;
+    L.polyline(measurePoints, { color: "#f0f6fc", weight: 2, dashArray: "6 4", interactive: false }).addTo(layer);
+    for (const p of measurePoints) {
+      L.circleMarker(p, { radius: 4, color: "#f0f6fc", weight: 2, fillColor: "#58a6ff", fillOpacity: 1, interactive: false }).addTo(layer);
+    }
+  }, [measurePoints]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setTool(null);
+      setMeasurePoints([]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const measuredKm = measurePoints.reduce(
+    (sum, p, i) => (i === 0 ? 0 : sum + haversine(measurePoints[i - 1], p)),
+    0,
+  );
+
+  const searchThisArea = () => {
+    const map = mapRef.current;
+    if (!map || !onAreaSearch) return;
+    const b = map.getBounds();
+    setShowAreaButton(false);
+    onAreaSearch([
+      Math.max(b.getSouth(), -90),
+      Math.max(b.getWest(), -180),
+      Math.min(b.getNorth(), 90),
+      Math.min(b.getEast(), 180),
+    ]);
+  };
+
   return (
     <>
       <div className="map-container">
+        <div className="map-tools">
+          <button
+            className={`map-tool-btn ${tool === "box" ? "active" : ""}`}
+            onClick={() => setTool(tool === "box" ? null : "box")}
+            disabled={!onAreaSearch}
+            title={onAreaSearch ? "Draw a box to search inside it" : "Run a search first"}
+            aria-label="Search inside a box"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="3 3">
+              <rect x="4" y="5" width="16" height="14" />
+            </svg>
+          </button>
+          <button
+            className={`map-tool-btn ${tool === "measure" ? "active" : ""}`}
+            onClick={() => setTool(tool === "measure" ? null : "measure")}
+            title="Measure distance"
+            aria-label="Measure distance"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 17 17 3l4 4L7 21z" />
+              <path d="M7 13l2 2M10 10l2 2M13 7l2 2" />
+            </svg>
+          </button>
+        </div>
+
+        {showAreaButton && onAreaSearch && !tool && (
+          <button className="map-area-btn" onClick={searchThisArea}>
+            Search this area
+          </button>
+        )}
+
+        {tool === "box" && (
+          <div className="map-hint">Click and drag to draw a box. Press Esc to cancel.</div>
+        )}
+
+        {(tool === "measure" || measurePoints.length > 0) && (
+          <div className="map-hint">
+            {measurePoints.length < 2 ? "Click on the map to add points." : `Distance: ${formatKm(measuredKm)}`}
+            {measurePoints.length > 0 && (
+              <button className="map-hint-btn" onClick={() => setMeasurePoints([])}>
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
         <div
           style={{
             position: "absolute",
@@ -829,6 +1087,23 @@ export default function MapView({
           />
           <label htmlFor="cluster-toggle" style={{ cursor: 'pointer', userSelect: 'none', color: '#e6edf3', letterSpacing: '-0.01em', padding: 0, margin: 0 }}>
             <span style={{ verticalAlign: 'middle' }}>Cluster Markers</span>
+          </label>
+          <input
+            id="heat-toggle"
+            type="checkbox"
+            checked={showHeat}
+            onChange={(e) => setShowHeat(e.target.checked)}
+            style={{
+              accentColor: '#58a6ff',
+              width: 16,
+              height: 16,
+              cursor: 'pointer',
+              verticalAlign: 'middle',
+              marginLeft: 8,
+            }}
+          />
+          <label htmlFor="heat-toggle" style={{ cursor: 'pointer', userSelect: 'none', color: '#e6edf3', letterSpacing: '-0.01em', padding: 0, margin: 0 }}>
+            <span style={{ verticalAlign: 'middle' }}>Heatmap</span>
           </label>
         </div>
         <div ref={containerRef} className="map-inner" />

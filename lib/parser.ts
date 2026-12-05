@@ -1,6 +1,6 @@
 import { ParsedQuery, ASSET_TYPE_MAP, OPERATOR_ALIASES } from './types';
 
-const STRUCTURED_PATTERN = /^(?:type:|operator:|region:|country:|near:|radius:)/i;
+const STRUCTURED_PATTERN = /^(?:type:|operator:|region:|country:|near:|radius:|bbox:)/i;
 
 const TYPE_PATTERNS = [
   { pattern: /\bcell(?:phone|ular)?\s*(?:tower|mast)s?\b/i, type: 'cell_tower' },
@@ -228,14 +228,18 @@ function parseStructured(query: string): ParsedQuery {
     country: null,
     near: null,
     radius: 50,
+    bbox: null,
     raw: query
   };
 
   const typeMatch = query.match(/type:([^\s]+)/i);
   if (typeMatch) {
-    const typeKey = typeMatch[1].toLowerCase();
-    if (ASSET_TYPE_MAP[typeKey]) {
-      result.type = typeKey;
+    const keys = typeMatch[1]
+      .toLowerCase()
+      .split(',')
+      .filter((k) => ASSET_TYPE_MAP[k]);
+    if (keys.length) {
+      result.type = [...new Set(keys)].slice(0, 6).join(',');
     }
   }
 
@@ -262,6 +266,14 @@ function parseStructured(query: string): ParsedQuery {
   const radiusMatch = query.match(/radius:(\d+)/i);
   if (radiusMatch) {
     result.radius = Math.min(parseInt(radiusMatch[1], 10), 500);
+  }
+
+  const bboxMatch = query.match(/bbox:([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)/i);
+  if (bboxMatch) {
+    const [s, w, n, e] = bboxMatch.slice(1, 5).map(Number);
+    if ([s, w, n, e].every(Number.isFinite) && s < n && w < e && s >= -90 && n <= 90 && w >= -180 && e <= 180) {
+      result.bbox = [s, n, w, e];
+    }
   }
 
   return result;
@@ -337,6 +349,7 @@ function parseNatural(query: string): ParsedQuery {
     country: null,
     near: null,
     radius: 50,
+    bbox: null,
     raw: query
   };
 
@@ -366,6 +379,7 @@ export function parseQuery(query: string): ParsedQuery {
       country: null,
       near: null,
       radius: 50,
+      bbox: null,
       raw: ''
     };
   }
@@ -383,6 +397,14 @@ export function validateQuery(parsed: ParsedQuery): { valid: boolean; error?: st
       valid: false,
       error: 'Query must specify an asset type or operator. Examples: "telecom towers in karnataka" or "type:data_center operator:google"'
     };
+  }
+
+  if (parsed.bbox) {
+    const [s, n, w, e] = parsed.bbox;
+    if (n - s > 15 || e - w > 15) {
+      return { valid: false, error: 'That area is too big. Zoom in a bit and try again.' };
+    }
+    return { valid: true };
   }
 
   if (!parsed.region && !parsed.near && !parsed.country) {

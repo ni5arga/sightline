@@ -109,6 +109,13 @@ type:airport country:france
 | `country:` | Country | `country:india` |
 | `near:` | Proximity search | `near:london` |
 | `radius:` | Search radius (km) | `radius:100` |
+| `bbox:` | Search inside a box (south,west,north,east) | `bbox:51.4,-0.3,51.6,0.0` |
+
+`type:` takes a comma separated list to search several types at once, for example `type:solar,wind near:berlin`. You can also draw a box on the map or press "Search this area" after moving the map, which fills in `bbox:` for you.
+
+### Exporting
+
+The Export button downloads the current (filtered) results as CSV, GeoJSON or KML, or copies an iframe embed code. Adding `&embed=1` to any search URL shows just the map.
 
 ### Supported Asset Types
 
