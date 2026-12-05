@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import type { Asset } from "@/lib/types";
+import { osmEditUrl } from "@/lib/format";
+import StreetView from "./StreetView";
 
 interface OSMMetadata {
   version: number;
@@ -9,6 +11,34 @@ interface OSMMetadata {
   user: string;
   uid: number;
   timestamp: string;
+}
+
+interface WikiInfo {
+  label?: string;
+  description?: string;
+  image?: string;
+  wikipedia?: string;
+}
+
+async function loadWikidata(id: string, signal: AbortSignal): Promise<WikiInfo | null> {
+  const res = await fetch(
+    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(id)}&props=labels|descriptions|claims|sitelinks&languages=en&sitefilter=enwiki&format=json&origin=*`,
+    { signal },
+  );
+  if (!res.ok) return null;
+  const data = await res.json();
+  const entity = data.entities?.[id];
+  if (!entity) return null;
+  const file: string | undefined = entity.claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+  const title: string | undefined = entity.sitelinks?.enwiki?.title;
+  return {
+    label: entity.labels?.en?.value,
+    description: entity.descriptions?.en?.value,
+    image: file
+      ? `https://commons.wikimedia.org/w/index.php?title=Special:Redirect/file/${encodeURIComponent(file)}&width=640`
+      : undefined,
+    wikipedia: title ? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}` : undefined,
+  };
 }
 
 interface AssetInfoModalProps {
@@ -25,6 +55,40 @@ export default function AssetInfoModal({
   const [metadata, setMetadata] = useState<OSMMetadata | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wiki, setWiki] = useState<WikiInfo | null>(null);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !asset) return;
+    const qid = asset.tags.wikidata;
+    if (!qid || !/^Q\d+$/.test(qid)) return;
+    const ctl = new AbortController();
+    loadWikidata(qid, ctl.signal)
+      .then((w) => {
+        setWiki(w);
+        if (w?.image) {
+          const img = new Image();
+          img.onload = () => setPhoto(w.image!);
+          img.src = w.image;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      ctl.abort();
+      setWiki(null);
+      setPhoto(null);
+    };
+  }, [isOpen, asset]);
+
+  const copyCoords = async () => {
+    if (!asset) return;
+    try {
+      await navigator.clipboard.writeText(`${asset.lat.toFixed(6)}, ${asset.lon.toFixed(6)}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  };
 
   useEffect(() => {
     if (!isOpen || !asset) {
@@ -119,6 +183,31 @@ export default function AssetInfoModal({
               <span className="modal-info-label">OSM ID</span>
               <span className="modal-info-value">{asset.id}</span>
             </div>
+          </section>
+
+          {wiki && (wiki.description || photo || wiki.wikipedia) && (
+            <section className="modal-section">
+              <h3>Wikipedia</h3>
+              {photo && (
+                <div
+                  className="modal-photo"
+                  role="img"
+                  aria-label={wiki.label ?? asset.name}
+                  style={{ backgroundImage: `url("${photo}")` }}
+                />
+              )}
+              {wiki.description && <p className="modal-wiki-desc">{wiki.description}</p>}
+              {wiki.wikipedia && (
+                <a className="modal-info-link" href={wiki.wikipedia} target="_blank" rel="noopener noreferrer">
+                  Read on Wikipedia
+                </a>
+              )}
+            </section>
+          )}
+
+          <section className="modal-section">
+            <h3>Street View</h3>
+            <StreetView lat={asset.lat} lon={asset.lon} />
           </section>
 
           {loading && (
@@ -219,6 +308,36 @@ export default function AssetInfoModal({
                 </svg>
                 View Edit History
               </a>
+              <a
+                href={osmEditUrl(asset.id)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="modal-link"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+                </svg>
+                Fix Data on OpenStreetMap
+              </a>
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${asset.lat},${asset.lon}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="modal-link"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z" />
+                  <circle cx="12" cy="10" r="2.5" />
+                </svg>
+                Open in Google Maps
+              </a>
+              <button type="button" onClick={copyCoords} className="modal-link">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <rect x="9" y="9" width="12" height="12" rx="2" />
+                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                </svg>
+                {copied ? "Copied!" : "Copy Coordinates"}
+              </button>
             </div>
           </section>
         </div>

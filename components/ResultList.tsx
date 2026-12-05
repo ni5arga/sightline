@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useRef, useEffect, useState } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { Asset } from "@/lib/types";
+import { timeAgo } from "@/lib/format";
 
 interface ResultListProps {
   results: Asset[];
@@ -205,6 +206,11 @@ export default function ResultList({
                 <span className="coord">{asset.lat.toFixed(5)}</span>
                 <span className="separator">,</span>
                 <span className="coord">{asset.lon.toFixed(5)}</span>
+                {asset.edited && (
+                  <span className="result-edited" title={asset.edited}>
+                    edited {timeAgo(asset.edited)}
+                  </span>
+                )}
               </div>
 
               {Object.keys(asset.tags).length > 0 && (

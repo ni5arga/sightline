@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { getPlaceSuggestions } from "@/lib/geo";
+import { clearRecent, getRecent, getSaved } from "@/lib/storage";
 import type { SearchableAsset, Keyword } from "@/lib/search-index";
 import {
   findMatchedAssetType,
@@ -41,6 +42,8 @@ export default function SearchBar({
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [placeSuggestions, setPlaceSuggestions] = useState<Array<{ name: string; displayName: string }>>([]);
   const [loadingPlaces, setLoadingPlaces] = useState(false);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [saved, setSaved] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
@@ -395,6 +398,16 @@ export default function SearchBar({
   }, [selectedIndex]);
 
   useEffect(() => {
+    const sync = () => {
+      setRecent(getRecent());
+      setSaved(getSaved());
+    };
+    sync();
+    window.addEventListener("sightline-storage", sync);
+    return () => window.removeEventListener("sightline-storage", sync);
+  }, []);
+
+  useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (
         containerRef.current &&
@@ -529,6 +542,31 @@ export default function SearchBar({
 
       {showExamples && !query && (
         <div className="search-examples">
+          {saved.length > 0 && (
+            <>
+              <div className="examples-header">Saved</div>
+              {saved.slice(0, 6).map((q) => (
+                <button key={`s-${q}`} type="button" className="example-item" onClick={() => handleExampleClick(q)}>
+                  <code>{q}</code>
+                </button>
+              ))}
+            </>
+          )}
+          {recent.length > 0 && (
+            <>
+              <div className="examples-header examples-header-row">
+                <span>Recent</span>
+                <button type="button" className="examples-clear" onClick={() => clearRecent()}>
+                  Clear
+                </button>
+              </div>
+              {recent.slice(0, 5).map((q) => (
+                <button key={`r-${q}`} type="button" className="example-item" onClick={() => handleExampleClick(q)}>
+                  <code>{q}</code>
+                </button>
+              ))}
+            </>
+          )}
           <div className="examples-header">Examples</div>
           {EXAMPLE_QUERIES.map((example: string, idx: number) => (
             <button
@@ -546,6 +584,9 @@ export default function SearchBar({
             </span>
             <span>
               Natural: <code>wind farms near copenhagen</code>
+            </span>
+            <span>
+              Multiple types: <code>type:solar,wind near:berlin</code>
             </span>
           </div>
         </div>
