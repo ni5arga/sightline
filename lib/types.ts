@@ -5,6 +5,7 @@ export interface ParsedQuery {
   country: string | null;
   near: string | null;
   radius: number;
+  bbox: [number, number, number, number] | null;
   raw: string;
 }
 
@@ -32,6 +33,8 @@ export interface Asset {
   lat: number;
   lon: number;
   tags: Record<string, string>;
+  geometry?: [number, number][];
+  edited?: string;
 }
 
 export interface SearchResult {
@@ -49,6 +52,17 @@ export interface SearchError {
   error: string;
   code: string;
 }
+
+export const LINE_TYPES = new Set([
+  'power_line',
+  'pipeline',
+  'runway',
+  'taxiway',
+  'aerialway',
+  'gondola',
+  'funicular',
+  'chairlift',
+]);
 
 export const ASSET_TYPE_MAP: Record<string, { osmTags: Record<string, string | string[]> | Record<string, string | string[]>[]; label: string }> = {
   telecom: {

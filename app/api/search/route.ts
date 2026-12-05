@@ -43,7 +43,8 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
       region: parsed.region,
       country: parsed.country,
       near: parsed.near,
-      radius: parsed.radius
+      radius: parsed.radius,
+      bbox: parsed.bbox
     };
 
     const cached = getCachedSearchResult<SearchResult>(cacheKey);
@@ -51,43 +52,42 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
       return NextResponse.json(cached);
     }
 
-    const locationQuery = parsed.near || parsed.region || parsed.country;
-    if (!locationQuery) {
-      return NextResponse.json(
-        { error: 'Geographic scope is required', code: 'MISSING_LOCATION' },
-        { status: 400 }
-      );
-    }
+    let bbox: [number, number, number, number];
+    let areaId: number | null = null;
 
-    let geoResult: GeoResult | null = getCachedGeoResult<GeoResult>(locationQuery);
-    
-    if (!geoResult) {
-      geoResult = await resolveLocation(locationQuery);
-      
-      if (!geoResult) {
+    if (parsed.bbox) {
+      bbox = parsed.bbox;
+    } else {
+      const locationQuery = parsed.near || parsed.region || parsed.country;
+      if (!locationQuery) {
         return NextResponse.json(
-          { error: `Could not resolve location: ${locationQuery}`, code: 'LOCATION_NOT_FOUND' },
+          { error: 'Geographic scope is required', code: 'MISSING_LOCATION' },
           { status: 400 }
         );
       }
-      
-      cacheGeoResult(locationQuery, geoResult);
-    }
 
-    let bbox: [number, number, number, number];
-    
-    if (parsed.near) {
-      bbox = calculateBoundingBox(geoResult.lat, geoResult.lon, parsed.radius);
-    } else {
-      bbox = geoResult.boundingBox;
-    }
+      let geoResult: GeoResult | null = getCachedGeoResult<GeoResult>(locationQuery);
 
-    // Convert OSM ID to Overpass area ID for precise geographic filtering
-    // Only use area filter if we have OSM type and ID (from region/country searches)
-    // Don't use for 'near' searches as they use radius-based bounding boxes
-    let areaId: number | null = null;
-    if (!parsed.near && geoResult.osmType && geoResult.osmId) {
-      areaId = osmIdToAreaId(geoResult.osmType, geoResult.osmId);
+      if (!geoResult) {
+        geoResult = await resolveLocation(locationQuery);
+
+        if (!geoResult) {
+          return NextResponse.json(
+            { error: `Could not resolve location: ${locationQuery}`, code: 'LOCATION_NOT_FOUND' },
+            { status: 400 }
+          );
+        }
+
+        cacheGeoResult(locationQuery, geoResult);
+      }
+
+      bbox = parsed.near
+        ? calculateBoundingBox(geoResult.lat, geoResult.lon, parsed.radius)
+        : geoResult.boundingBox;
+
+      if (!parsed.near && geoResult.osmType && geoResult.osmId) {
+        areaId = osmIdToAreaId(geoResult.osmType, geoResult.osmId);
+      }
     }
 
     let overpassQuery: string;
@@ -103,7 +103,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
       );
     }
 
-    const assets = await executeQuery(overpassQuery);
+    const assets = await executeQuery(overpassQuery, parsed.type?.split(',') ?? []);
     const stats = calculateStats(assets);
 
     const result: SearchResult = {
@@ -113,7 +113,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
       query: parsed
     };
 
-    cacheSearchResult(cacheKey, result);
+    if (assets.length) cacheSearchResult(cacheKey, result);
 
     return NextResponse.json(result);
 
@@ -128,6 +128,13 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
         );
       }
       
+      if (error.message.includes('Overpass busy') || error.message.includes('fetch failed')) {
+        return NextResponse.json(
+          { error: 'The map data servers are swamped right now. Give it a few seconds and try again.', code: 'UPSTREAM_BUSY' },
+          { status: 503 }
+        );
+      }
+
       if (error.message.includes('aborted') || error.message.includes('timeout')) {
         return NextResponse.json(
           { error: 'Request timed out. Try a smaller search area.', code: 'TIMEOUT' },
